@@ -19,8 +19,8 @@ do
         # for enhance_strength_negative in 4 7 10 15
         for enhance_strength_negative in 0.1 0.2 0.3 0.4 0.5 0.6 0.7 0.8 0.9
         do
-            echo "Evaluating $model_name with $dataset_name, enhance_cn_num=${enhance  cn_num}, golden=${enhance_strength_golden}, negative=${enhance_strength_negative}"
-            python src/3_enhance_and_evaluate_q_n_g.py \
+        echo "Evaluating $model_name with $dataset_name, enhance_cn_num=${enhance_cn_num}, golden=${enhance_strength_golden}, negative=${enhance_strength_negative}"
+        python src/3_enhance_and_evaluate_both.py \
                 --model_path $model_path \
                 --data_path $data_path \
                 --model_name $model_name \
