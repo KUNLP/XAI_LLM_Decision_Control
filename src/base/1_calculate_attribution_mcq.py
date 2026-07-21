@@ -437,7 +437,7 @@ def main():
             'target_answer': target_answer,
             'golden_neurons': res_dict["all_attr_gold"],
         }
-        with open(os.path.join(args.output_dir, output_prefix + 'Q+mixed=A.rlt.jsonl'), 'a', encoding='utf-8') as fw:
+        with open(os.path.join(args.output_dir, output_prefix + '.rlt.jsonl'), 'a', encoding='utf-8') as fw:
             fw.write(json.dumps(final_result, ensure_ascii=False) + '\n')
         count += 1
     print(f"[저장 완료] 예제 {idx+1} 결과 저장됨")
