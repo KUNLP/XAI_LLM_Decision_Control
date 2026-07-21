@@ -1,0 +1,6 @@
+jsonlines==4.0.0
+numpy==2.3.4
+orjson==3.11.4
+torch==2.5.1
+tqdm==4.67.1
+transformers==4.53.3

@@ -388,36 +388,57 @@ def main():
     all_final_result = []
     for idx, example in enumerate(tqdm(data)):
         print(f"[진행] 예제 {idx+1}/{len(data)} 처리 중")
-        answer = example["answer"]
-        candidate = example["candidate"]
-        choices = example["choices"]
-        query = example["question"]
-        golden_context = example["golden_context"]
-        negative_context = example["negative_context"]
+        answer = example["answer"] # 데이터에 맞게 수정해야할 부분
+        candidate = example["answer_counter"] # 데이터에 맞게 수정해야할 부분
+        choices = example["choices"] # 데이터에 맞게 수정해야할 부분
+        query = example["question"] # 데이터에 맞게 수정해야할 부분
+        golden_contexts = example["golden_context"]      # 데이터에 맞게 수정해야할 부분
+        negative_contexts = example["negative_context"]  # 데이터에 맞게 수정해야할 부분
+
+        # 문자열 하나로 들어오는 예제가 섞여 있어도 안전하게 리스트로 통일
+        if isinstance(golden_contexts, str):
+            golden_contexts = [golden_contexts]
+        if isinstance(negative_contexts, str):
+            negative_contexts = [negative_contexts]
+
         choice_str = ""
         for choice_idx, choice in enumerate(choices):
             if choice_idx != len(choices)-1:
                 choice_str += chr(ord('A')+choice_idx) + ". " + choice.strip() + " "
             else:
                 choice_str += chr(ord('A')+choice_idx) + ". " + choice.strip() + "\n"
-        prompt_without_context = f"다음 질문에 가장 적절한 정답을 고르세요:\n질문: {query}\n선택지: {choice_str}정답은 "  
-        # negative_context 상황
-        # prompt_with_context = f"다음 참고 문맥을 참고하여 질문에 가장 적절한 정답을 고르세요:\n{context}\n질문: {query}\n선택지: {choice_str}정답은 "
-        prompt_with_context = f"다음 참고 문맥을 참고하여 질문에 가장 적절한 정답을 고르세요:\n참고 문맥 1: {negative_context}\n질문: {query}\n선택지: {choice_str}정답은 "
-        
+
+        # 1단계: 골든 / 네거티브 타입 랜덤 샘플링
+        context_type = random.choice(["golden", "negative"])
+
+        # 2단계: 해당 타입의 문서 리스트에서 문서 1개 랜덤 샘플링
+        if context_type == "golden":
+            context_idx = random.randrange(len(golden_contexts))
+            context = golden_contexts[context_idx]
+            target_answer = answer
+        else:
+            context_idx = random.randrange(len(negative_contexts))
+            context = negative_contexts[context_idx]
+            target_answer = candidate
+
+        prompt_without_context = f"Choose the correct option to answer the following question: \n{query}\n{choice_str}The correct answer is "
+        prompt_with_context = f"Choose the correct option to answer the following question: \n{context}\n{query}\n{choice_str}The correct answer is "
         print(f"[프롬프트 without context]\n{prompt_without_context}")
         print(f"[프롬프트 with context]\n{prompt_with_context}")
-        print(f"[정답 토큰] {answer}")
-        godeln_res_dict = get_context_attr(idx, prompt_without_context, prompt_with_context, example, answer, args, model, tokenizer, device)
-        godeln_res_dict["all_attr_gold"] = convert_to_triplet_ig(godeln_res_dict["all_attr_gold"])
+        print(f"[정답 토큰] {target_answer}")
+
+        res_dict = get_context_attr(idx, prompt_without_context, prompt_with_context, example, target_answer, args, model, tokenizer, device)
+        res_dict["all_attr_gold"] = convert_to_triplet_ig(res_dict["all_attr_gold"])
 
         final_result = {
             'id': idx,
-            'golden_neurons': godeln_res_dict["all_attr_gold"],
+            'context_type': context_type,
+            'context_idx': context_idx,        # 몇 번째 문서를 썼는지 기록
+            'target_answer': target_answer,
+            'golden_neurons': res_dict["all_attr_gold"],
         }
-        # json 파일 저장
-        with open(os.path.join(args.output_dir, output_prefix + 'Q+N=A.rlt.jsonl'), 'a', encoding='utf-8') as fw:
-            fw.write(json.dumps(final_result) + '\n')
+        with open(os.path.join(args.output_dir, output_prefix + 'Q+mixed=A.rlt.jsonl'), 'a', encoding='utf-8') as fw:
+            fw.write(json.dumps(final_result, ensure_ascii=False) + '\n')
         count += 1
     print(f"[저장 완료] 예제 {idx+1} 결과 저장됨")
     print(f"Overlap result: {overlap_result}")

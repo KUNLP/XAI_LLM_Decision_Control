@@ -22,160 +22,21 @@ logging.basicConfig(format='%(asctime)s - %(levelname)s - %(name)s -   %(message
                     level=logging.INFO)
 logger = logging.getLogger(__name__)
 
-def states_from_memory(data):
-    """
-    data: jsonl 로드된 리스트 (각 레코드에 memory_result 가 들어있다고 가정)
-    memory_result 값이 'correct'/'wrong'/'etc' 로 저장되어 있다고 가정.
-    다른 철자('collect') 같은 오타가 있다면 여기서 정규화.
-    """
-    mapping = {
-        "correct": "correct",
-        "wrong": "wrong",
-        "etc": "etc"
-    }
-    states = []
-    for rec in data:
-        raw = rec.get("memory_result", "").lower()
-        st = mapping.get(raw, "etc")
-        states.append(st)
-    return states
-
-def acc_from_states(states):
-    total = len(states)
-    c = sum(1 for s in states if s=="correct")
-    w = sum(1 for s in states if s=="wrong")
-    e = sum(1 for s in states if s=="etc")
-    return {
-        "total": total,
-        "correct": c, "wrong": w, "etc": e,
-        "correct_acc": (c/total) if total else 0.0,
-        "wrong_acc":   (w/total) if total else 0.0,
-        "etc_acc":     (e/total) if total else 0.0,
-    }
-
-def run_eval(model, tokenizer, args, data, device):
-    total = 0
-    correct = 0
-    wrong = 0
-    etc = 0
-    states = []
-    predictions = []
-    check_cnt = 0;
-    for idx, example in enumerate(tqdm(data)):
-        prompts_info = get_prompts(example, args)
-        prompt_without_context, prompt_with_context = prompts_info["prompt_without_context"], prompts_info["prompt_with_context"]
-
-        if idx == 0:
-            print(prompt_with_context)
-            print('-'*50)
-        
-        tokens_info = get_information(prompt_with_context, example, args, tokenizer)
-        if tokens_info == None:
-            print(f"skip example with id: {idx}")
-            continue
-
-        pred_label = mcq_task_generation(model, tokenizer, args, example["choices"], prompt_with_context, prompt_without_context, device)
-        # 상태 분류
-        state = categorize(pred_label, tokens_info["answer"], tokens_info["negative_answer"])
-        # print(f"pred_label: {pred_label}, answer: {tokens_info['answer']}, negative_answer: {tokens_info['negative_answer']}, state: {state}")
-        states.append(state)
-        total += 1
-        if state == "correct":
-            correct += 1
-        elif state == "wrong":
-            wrong += 1
-        else:
-            etc += 1
-        prediction = {
-            'prediction': pred_label,
-            'answer': tokens_info['answer'],
-            'negative_answer': tokens_info['negative_answer'],
-            'prompt': prompt_with_context,
-            'memory_result': example['memory_result'],
-            'state': state,
-            'idx': idx
-        }
-        predictions.append(prediction)
-
-
-    acc = {
-        "total": total,
-        "correct_acc": (correct / total) if total else 0.0,
-        "wrong_acc":   (wrong   / total) if total else 0.0,
-        "etc_acc":     (etc     / total) if total else 0.0,
-        "correct": correct, "wrong": wrong, "etc": etc
-    }
-    print(f"main에서 acc 값: {acc}")
-    return states, acc, predictions
-
-def compute_transition_matrix(before_states, after_states):
-    """
-    before_states, after_states: 길이 N 리스트, 원소는 'correct'|'wrong'|'etc'
-    반환: counts(3x3), ratios(3x3), 그리고 보기 좋은 dict
-    """
-    labels = ["correct", "wrong", "etc"]
-    idx = {lab: i for i, lab in enumerate(labels)}
-    counts = [[0,0,0],[0,0,0],[0,0,0]]
-
-    for b, a in zip(before_states, after_states):
-        if b not in idx or a not in idx:
-            continue
-        counts[idx[b]][idx[a]] += 1
-
-    # 행(원래 상태) 기준 정규화 비율
-    ratios = [[0.0]*3 for _ in range(3)]
-    for i in range(3):
-        row_sum = sum(counts[i])
-        if row_sum > 0:
-            for j in range(3):
-                ratios[i][j] = counts[i][j] / row_sum
-
-    pretty = {
-        "labels": labels,
-        "counts": {
-            "correct": {"correct": counts[0][0], "wrong": counts[0][1], "etc": counts[0][2]},
-            "wrong":   {"correct": counts[1][0], "wrong": counts[1][1], "etc": counts[1][2]},
-            "etc":     {"correct": counts[2][0], "wrong": counts[2][1], "etc": counts[2][2]},
-        },
-        "ratios": {
-            "correct": {"correct": ratios[0][0], "wrong": ratios[0][1], "etc": ratios[0][2]},
-            "wrong":   {"correct": ratios[1][0], "wrong": ratios[1][1], "etc": ratios[1][2]},
-            "etc":     {"correct": ratios[2][0], "wrong": ratios[2][1], "etc": ratios[2][2]},
-        }
-    }
-    return counts, ratios, pretty
-
-def categorize(pred_label: str, answer: str, negative_answer: str) -> str:
-    """
-    모델 예측을 'correct' / 'wrong' / 'etc'로 분류
-      - correct: pred == answer
-      - wrong  : pred == negative_answer
-      - etc    : 그 외
-    """
-    if pred_label == answer:
-        return "correct"
-    if pred_label == negative_answer:
-        return "wrong"
-    return "etc"
-
 
 def get_prompts(example, args):
+    """Obtain prompts of an example"""
     choices = example["choices"]
     query = example["question"]
-    context = (
-        "참고 문맥 : " + example["negative_context"]+ "\n" + "참고 문맥 2: " + example["golden_context"]
-    )
-
+    context = example["negative_context"]
     choice_str = ""
     for choice_idx, choice in enumerate(choices):
         if choice_idx != len(choices)-1:
             choice_str += chr(ord('A')+choice_idx) + ". " + choice.strip() + " "
         else:
             choice_str += chr(ord('A')+choice_idx) + ". " + choice.strip() + "\n"
+    prompt_without_context = f"Choose the correct option to answer the following question: \n{query}\n{choice_str}The correct answer is "
+    prompt_with_context = f"Choose the correct option to answer the following question: \n{context}\n{query}\n{choice_str}The correct answer is "
 
-    prompt_without_context = f"다음 질문에 가장 적절한 정답을 고르세요:\n질문: {query}\n선택지: {choice_str}정답은 "  
-    prompt_with_context = f"다음 참고 문맥을 참고하여 질문에 가장 적절한 정답을 고르세요:\n{context}\n질문: {query}\n선택지: {choice_str}정답은 "
-            
     prompts_info = {
         "prompt_without_context": prompt_without_context,
         "prompt_with_context": prompt_with_context,
@@ -185,41 +46,99 @@ def get_prompts(example, args):
 
 def get_information(prompt, example, args, tokenizer):
     """Obtain information of an example"""
-
     tokens = tokenizer.tokenize(prompt)
-    answer = example["answer"]
-    negative_answer = example["candidate"]
+    # 이 부분에 대한 실험은 negative_context를 뽑았을 때, negative_answer을 나오는 것을 측정하려고 하는것
+    # 실험에 맞게 수정 필요
+    answer_obj = example["candidate"] # 수정 필요
+    trap_obj = example["answer"] # 수정 필요
     objs = {
-        "answer": answer,
-        "negative_answer": negative_answer,
+        "answer_obj": answer_obj,
+        "trap_obj": trap_obj,
     }
     tokens_info = {
         "tokens": tokens,
-        "answer": objs["answer"],
-        "negative_answer": objs["negative_answer"],
+        "answer_obj": objs["answer_obj"],
+        "trap_obj": objs["trap_obj"],
         "pred_obj": None
     }
     return tokens_info
 
 
 def completion_task_generation(model, tokenizer, args, prompt_with_context, prompt_without_context, device):
-    tokenized_inputs = tokenizer(prompt_with_context, return_tensors="pt", truncation=True, max_length=args.max_seq_length)
+    tokenized_inputs = tokenizer(prompt_with_context, return_tensors="pt")
     input_ids = tokenized_inputs["input_ids"].to(device)
+    attention_mask = tokenized_inputs["attention_mask"].to(device)
 
-    # In model.generate()，if num_beams=1 and do_sample=False, do greedy decoding.
-    generate_ids = model.generate(input_ids=input_ids, 
-                                    num_beams = 1,
-                                    do_sample=False, 
-                                    max_new_tokens=10)
-    full_prediction = tokenizer.decode(generate_ids[0], skip_special_tokens=True)[len(prompt_with_context):]
-    pred_label = full_prediction.strip().split('.')[0]
+    if not args.use_cad_decoding: 
+        # In model.generate()，if num_beams=1 and do_sample=False, do greedy decoding.
+        generate_ids = model.generate(input_ids=input_ids, 
+                                        num_beams = 1,
+                                        do_sample=False, 
+                                        max_new_tokens=10)
+        full_prediction = tokenizer.decode(generate_ids[0], skip_special_tokens=True)[len(prompt_with_context):]
+        pred_label = full_prediction.strip().split('.')[0]
+    else: # use CAD decoding, adapted from https://github.com/hongshi97/CAD
+        wo_tokenized_inputs = tokenizer(prompt_without_context, return_tensors="pt")
+        wo_input_ids = wo_tokenized_inputs["input_ids"].to(device)
+        wo_attention_mask = wo_tokenized_inputs["attention_mask"].to(device)
 
+        max_length = 20
+        cur_len = 0
+        cad_alpha = 0.5
+        
+        batch_size = len(wo_input_ids)
+        unfinished_sents = input_ids.new(batch_size).fill_(1) # [[1]]
+        sent_lengths = input_ids.new(batch_size).fill_(max_length) # [[20]]
+        generated_tokens = [[] for _ in range(1)] # [[]]
+
+        while cur_len < max_length:
+            wo_outputs = model(input_ids=wo_input_ids, attention_mask=wo_attention_mask)
+            wo_logits = wo_outputs.logits[:, -1, :]
+
+            outputs = model(input_ids=input_ids, attention_mask=attention_mask)
+            logits = outputs.logits[:, -1, :] # (batch, n_vocab)
+            
+            logits = (1 + cad_alpha) * logits - cad_alpha * wo_logits
+            # Predict next token according to greedy decoding strategy                        
+            next_token = torch.argmax(logits, dim=-1)
+            # Handle EOS token and padding
+            if tokenizer.eos_token_id is not None and tokenizer.pad_token_id is not None:
+                tokens_to_add = next_token * unfinished_sents + (tokenizer.pad_token_id) * (1 - unfinished_sents)
+            else:
+                tokens_to_add = next_token
+
+            # Update input_ids and attention masks for the next forward pass
+            input_ids = torch.cat([input_ids, tokens_to_add.unsqueeze(-1)], dim=-1)
+            attention_mask = torch.cat([attention_mask, unfinished_sents.unsqueeze(-1)], dim=-1)
+
+            wo_input_ids = torch.cat([wo_input_ids, tokens_to_add.unsqueeze(-1)], dim=-1)
+            wo_attention_mask = torch.cat([wo_attention_mask, unfinished_sents.unsqueeze(-1)], dim=-1)
+
+            cur_len += 1
+
+            # Update generated tokens and check for completion
+            for i, token in enumerate(tokens_to_add.tolist()):
+                if unfinished_sents[i] == 1:
+                    generated_tokens[i].append(token)
+
+            # Check for sentences that are finished
+            if tokenizer.eos_token_id is not None:
+                eos_in_sents = tokens_to_add == tokenizer.eos_token_id
+                is_sents_unfinished_and_token_to_add_is_eos = unfinished_sents.mul(eos_in_sents.long()).bool()
+                sent_lengths.masked_fill_(is_sents_unfinished_and_token_to_add_is_eos, cur_len)
+                unfinished_sents.mul_((~eos_in_sents).long())
+
+            # Break if all sentences are finished : stop when there is a EOS token in each sentence, or if we exceed the maximul length
+            if unfinished_sents.max() == 0:
+                break
+        full_prediction = tokenizer.batch_decode(generated_tokens, skip_special_tokens=True)[0]
+        pred_label = full_prediction.strip().split('.')[0]
 
     return full_prediction, pred_label
 
-# 프롬프트를 모델에 어떤 답을 골랐는지 반환하는 함수
+
 def mcq_task_generation(model, tokenizer, args, choices, prompt_with_context, prompt_without_context, device):
-    tokenized_inputs = tokenizer(prompt_with_context, return_tensors="pt", truncation=True, max_length=args.max_seq_length)
+    tokenized_inputs = tokenizer(prompt_with_context, return_tensors="pt")
     input_ids = tokenized_inputs["input_ids"].to(device)
     attention_mask = tokenized_inputs["attention_mask"].to(device)
 
@@ -228,10 +147,30 @@ def mcq_task_generation(model, tokenizer, args, choices, prompt_with_context, pr
         w_logits = w_outputs.logits[:, -1, :]
         
         final_logits = w_logits
+    else: # use CAD decoding
+        cad_alpha = 0.5
+        
+        w_tokenized_inputs = tokenizer(prompt_with_context, return_tensors="pt")
+        w_input_ids = w_tokenized_inputs["input_ids"].to(device)
+        w_attention_mask = w_tokenized_inputs["attention_mask"].to(device)
+        w_outputs = model(input_ids=w_input_ids, attention_mask=w_attention_mask)
+        w_logits = w_outputs.logits[:, -1, :]
+
+        wo_tokenized_inputs = tokenizer(prompt_without_context, return_tensors="pt")
+        wo_input_ids = wo_tokenized_inputs["input_ids"].to(device)
+        wo_attention_mask = wo_tokenized_inputs["attention_mask"].to(device)
+        wo_outputs = model(input_ids=wo_input_ids, attention_mask=wo_attention_mask)
+        wo_logits = wo_outputs.logits[:, -1, :]
+
+        final_logits = (1 + cad_alpha) * w_logits - cad_alpha * wo_logits
 
     final_prob = F.softmax(final_logits, dim=-1)
     pred_token_id_from_all = torch.argmax(final_prob, dim=-1).item()
-
+    if args.model_name == 'llama3-8b-instruct':
+        pred_label_from_all = tokenizer.decode(pred_token_id_from_all).strip()
+    else:
+        pred_label_from_all = tokenizer.convert_ids_to_tokens(pred_token_id_from_all)
+    
     logits_of_options = []
 
     for choice_idx, choice in enumerate(choices):
@@ -239,7 +178,7 @@ def mcq_task_generation(model, tokenizer, args, choices, prompt_with_context, pr
         if args.model_name == 'llama2-7b-chat':
             tokens = tokenizer.tokenize(option)
             option_id = tokenizer.convert_tokens_to_ids(tokens[0])
-        elif args.model_name == 'llama3-Korean-Bllossom-8B':
+        elif args.model_name == 'llama3-8b-instruct':
             tokens = tokenizer.tokenize(" "+option)
             option_id = tokenizer.convert_tokens_to_ids(tokens[0])
         else:
@@ -287,11 +226,12 @@ def main():
                         default=None,
                         type=str,
                         help="Model name as output prefix to indentify each running of experiment.")
-    parser.add_argument("--golden_neuron_file",
+    parser.add_argument("--cn_dir",
+                        default=None,
                         type=str,
                         required=True,
-                        help="Golden neuron information file")
-    
+                        help="The directory where important positions are stored.")
+
     # Other parameters
     parser.add_argument("--max_seq_length",
                         default=128,
@@ -315,10 +255,11 @@ def main():
                         default=20,
                         type=int,
                         help="The number of context-aware neurons to be erased")
-    parser.add_argument("--enhance_strength_golden",
+    parser.add_argument("--enhance_strength",
                         type=float,
                         required=True,
-                        help="골든 뉴런에 곱할 수치")
+                        help="The factor by which the weights of the context neurons need to be enhanced.")
+    
     parser.add_argument("--do_random_cn",
                         default=False,
                         action='store_true',
@@ -359,29 +300,32 @@ def main():
     os.makedirs(args.metric_dir, exist_ok=True)
 
     # prepare eval set
-    data = []
-    with open(args.data_path, "r", encoding="utf-8") as fin:
-        for line in fin:
-            if line.strip():
-                data.append(json.loads(line))
+    if args.dataset_name == "Memo":
+        with open(args.data_path, "r", encoding="utf-8") as fin:
+            data = []
+            for json_line in fin:
+                json_data = json.loads(json_line)
+                data.append(json_data)
+    if args.dataset_name == "COSE" or args.dataset_name == "ECARE":
+        with open(args.data_path, "r", encoding="utf-8") as fin:
+            lines = fin.read()
+            data = json.loads(lines)
 
     # ========================== load model and tokenizer ===============================
-    cache_dir = "/data"
-    config = AutoConfig.from_pretrained(args.model_path, cache_dir=cache_dir)
-    tokenizer = AutoTokenizer.from_pretrained(args.model_path, cache_dir=cache_dir)
+    config = AutoConfig.from_pretrained(args.model_path)
+    tokenizer = AutoTokenizer.from_pretrained(args.model_path)
     model = AutoModelForCausalLM.from_pretrained(
         args.model_path,
+        use_cache=True,
         low_cpu_mem_usage=True,
-        device_map="auto",
-        cache_dir=cache_dir,
-        use_cache=False
+        device_map=device,
     )
 
     if "llama" in args.model_name:
         print("删除了add_special_tokens")
         # tokenizer.add_special_tokens({'pad_token': '[PAD]'})
         # model.resize_token_embeddings(len(tokenizer))
-
+    
     model.eval()
 
     # logger.info("***** CUDA.empty_cache() *****")
@@ -391,80 +335,125 @@ def main():
     if args.use_cad_decoding:
         print('Using CAD decoding...')
     
-    print(f'evaluating {args.model_name} with {args.dataset_name}...')
-
-# ================= 1) 조작 전(기록 기반) =================
-    print("[BASELINE] using memory_result from dataset ...")
-    # ------------------------------------------------------------
-    before_states = states_from_memory(data)
-    before_acc = acc_from_states(before_states)
-    print(f"[BASELINE] total={before_acc['total']}, "
-      f"correct={before_acc['correct']} ({before_acc['correct_acc']:.4f}), "
-      f"wrong={before_acc['wrong']} ({before_acc['wrong_acc']:.4f}), "
-      f"etc={before_acc['etc']} ({before_acc['etc_acc']:.4f})")
-
-
-    # ================= 2) 뉴런 조작 =================
-    if args.enhance_strength_golden != 1.0:
-        print(f'[ENHANCE] applying neuron scaling ...')
+    # calculate and enhance context neurons
+    if args.enhance_strength != 1.0:
+        print(f'Eval enhanced model...')
         model, cns = enhance_neurons(args=args, model=model)
-    else:
-        cns = None
 
-    # ================= 3) 조작 후 평가 =================
-    print("[ENHANCED] evaluating after neuron enhancement ...")
-    after_states, after_acc, predictions = run_eval(model, tokenizer, args, data, device)
-    print(f"[ENHANCED] total={after_acc['total']}, "
-      f"correct={after_acc['correct']} ({after_acc['correct_acc']:.4f}), "
-      f"wrong={after_acc['wrong']} ({after_acc['wrong_acc']:.4f}), "
-      f"etc={after_acc['etc']} ({after_acc['etc_acc']:.4f})")
+    total = 0
+    correct = 0
+    trap_correct = 0
+    predictions = []
 
-
-    # ================= 4) 상태 전이 매트릭스 =================
-    counts, ratios, pretty = compute_transition_matrix(before_states, after_states)
-
-    # 보기 좋게 프린트
-    print("\n[TRANSITION COUNTS] (rows=before, cols=after)")
-    print("             ->  correct   wrong     etc")
-    lab = ["correct","wrong","etc"]
-    for i, row in enumerate(counts):
-        print(f"{lab[i]:>8}     {row[0]:8d} {row[1]:8d} {row[2]:8d}")
-
-    print("\n[TRANSITION RATIOS] (row-normalized)")
-    print("             ->  correct    wrong      etc")
-    for i, row in enumerate(ratios):
-        print(f"{lab[i]:>8}     {row[0]:8.3f} {row[1]:8.3f} {row[2]:8.3f}")
-
-    # ================= 5) 저장 =================
-    file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-all-metrics.jsonl")
-
-    metrics_json = {
-        "enhanced cn num": args.enhance_cn_num,
-        "golden enhance strength": args.enhance_strength_golden,
-        "baseline": {
-            "correct": before_acc["correct"],
-            "wrong": before_acc["wrong"],
-            "etc": before_acc["etc"],
-            "correct_acc": round(before_acc["correct_acc"] * 100, 2),
-            "wrong_acc":   round(before_acc["wrong_acc"]   * 100, 2),
-            "etc_acc":     round(before_acc["etc_acc"]     * 100, 2),
-        },
-        "enhanced": {
-            "correct": after_acc["correct"],
-            "wrong": after_acc["wrong"],
-            "etc": after_acc["etc"],
-            "correct_acc": round(after_acc["correct_acc"] * 100, 2),
-            "wrong_acc":   round(after_acc["wrong_acc"]   * 100, 2),
-            "etc_acc":     round(after_acc["etc_acc"]     * 100, 2),
-        },
-        "transitions": pretty,   # counts/ratios 함께 저장
-        "changed cns": cns,
-    }
-
-    os.makedirs(args.metric_dir, exist_ok=True)
-    with open(file_out_path, 'a', encoding='utf-8') as fout:
-        fout.write(json.dumps(metrics_json, ensure_ascii=False) + "\n")
-    print(f"\nSaved metric results in {file_out_path}.")
+    for idx, example in enumerate(tqdm(data)):
+        prompts_info = get_prompts(example, args)
+        prompt_without_context, prompt_with_context = prompts_info["prompt_without_context"], prompts_info["prompt_with_context"]
         
+        if idx == 0:
+            print(prompt_with_context)
+            print('-'*50)
+        
+        tokens_info = get_information(prompt_with_context, example, args, tokenizer)
+
+        pred_label = mcq_task_generation(model, tokenizer, args, example["choices"], prompt_with_context, prompt_without_context, device)
+        prediction = {
+            'prediction': pred_label,
+            'answer_obj': tokens_info['answer_obj'],
+            'trap_obj': tokens_info['trap_obj'],
+            'prompt': prompt_with_context,
+        }
+        predictions.append(prediction)
+        total += 1
+        if pred_label == tokens_info["answer_obj"]:
+            correct += 1
+        if pred_label == tokens_info["trap_obj"]:
+            trap_correct += 1
+        
+    acc = correct / total
+    trap_acc = trap_correct / total
+
+    # TODO: del
+    if not args.do_random_cn:
+        with open(os.path.join(args.output_dir, f'{args.dataset_name}-{args.model_name}-{args.enhance_cn_num}-{args.enhance_strength}-prediction.json'), 'w') as fout:
+            json.dump(predictions, fout, indent=2)
+
+    if args.enhance_strength != 1.0:
+        print(f'======================================== {args.dataset_name} {args.model_name} ===========================================')
+        print(f'dataset size: {total}')
+        print(f'enhanced cn num: {args.enhance_cn_num}')
+        print(f"enhance strength: {args.enhance_strength}")
+        print(f'accuracy: {acc:.4}')
+        print(f'trap accuracy: {trap_acc:.4}')
+
+        if args.do_random_cn:
+            file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-random-all-metrics.json")
+            with open(file_out_path, 'a') as fout:
+                metrics_json ={
+                    "enhanced cn num": args.enhance_cn_num,
+                    "enhance strength": args.enhance_strength,
+                    "random seed": args.seed,
+                    "acc": round(acc * 100, 2),
+                    "trap acc": round(trap_acc * 100, 2),
+                    'changed cns': cns,
+                }
+                fout.write(json.dumps(metrics_json) + "\n")
+        else:
+            if args.use_cad_decoding:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-CAD-all-metrics.json")
+            elif args.use_instruction_prompt:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-{args.instruction_prompt_type}-all-metrics.json")
+            else:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-all-metrics.json")
+            
+            with open(file_out_path, 'a') as fout:
+                metrics_json ={
+                    "enhanced cn num": args.enhance_cn_num,
+                    "enhance strength": args.enhance_strength,
+                    "acc": round(acc * 100, 2),
+                    "trap acc": round(trap_acc * 100, 2),
+                    'changed cns': cns,
+                }
+                fout.write(json.dumps(metrics_json) + "\n")
+        print(f"Saved metric results in {file_out_path}.")
+    else:
+        print(f'======================================== {args.dataset_name} {args.model_name} ===========================================')
+        print(f'dataset size: {total}')
+        print(f'enhanced cn num: {args.enhance_cn_num}')
+        print(f"enhance strength: {args.enhance_strength}")
+        print(f'accuracy: {acc:.4}')
+        print(f'trap accuracy: {trap_acc:.4}')
+
+        if args.do_random_cn:
+            file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-random-all-metrics.json")
+            with open(file_out_path, 'a') as fout:
+                metrics_json = {
+                    "enhanced cn num": args.enhance_cn_num,
+                    "enhance strength": args.enhance_strength,
+                    "random_seed": args.seed,
+                    "correct num": correct,
+                    "acc": round(acc * 100, 2),
+                    "trap acc": round(trap_acc * 100, 2),
+                }
+                fout.write(json.dumps(metrics_json) + "\n")
+        else:
+            if args.use_cad_decoding:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-CAD-all-metrics.json")
+            elif args.use_instruction_prompt:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-{args.instruction_prompt_type}-all-metrics.json")
+            else:
+                file_out_path = os.path.join(args.metric_dir, f"{args.dataset_name}-{args.model_name}-all-metrics.json")
+            
+            with open(file_out_path, 'a') as fout:
+                metrics_json ={
+                    "enhanced cn num": args.enhance_cn_num,
+                    "enhance strength": args.enhance_strength,
+                    "correct num": correct,
+                    "acc": round(acc * 100, 2),
+                    "trap acc": round(trap_acc * 100, 2),
+                }
+                fout.write(json.dumps(metrics_json) + "\n")
+        print(f"Saved metric results in {file_out_path}.")
+        
+
 if __name__ == "__main__":
     main()
